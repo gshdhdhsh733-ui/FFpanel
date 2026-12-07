@@ -13,31 +13,28 @@ jobs:
     - name: Checkout Code
       uses: actions/checkout@v4
 
-    - name: Extract ZIP & Find Project
+    - name: Deep Search & Extract ZIP
       run: |
         set -e
         
-        echo "=== Files in GitHub Repo ==="
-        ls -la
+        echo "=== Finding all ZIP files in the repository ==="
+        # Poore folder mein koi bhi zip file dhoondho
+        find . -name "*.zip" -type f
         
-        # Space ki problem ko bypass karne ke liye find aur while loop use kar rahe hain
-        find . -maxdepth 1 -name "*.zip" | while read zip_file; do
-          if [ -n "$zip_file" ]; then
-            echo "Extracting: $zip_file"
-            unzip -o "$zip_file"
-          fi
+        # Har zip file ko uske folder mein extract karo
+        find . -name "*.zip" -type f | while read -r zip_file; do
+          echo "Extracting: $zip_file"
+          dir_name=$(dirname "$zip_file")
+          unzip -o "$zip_file" -d "$dir_name"
         done
         
-        echo "=== Files After Extraction ==="
-        ls -la
-        
-        # settings.gradle dhoondho
+        echo "=== Finding settings.gradle anywhere ==="
         SETTINGS_FILE=$(find . -name "settings.gradle" | head -n 1)
         
         if [ -z "$SETTINGS_FILE" ]; then
           echo "=================================================="
           echo "FATAL ERROR: settings.gradle file nahi mili!"
-          echo "Kripya check karein ki file upload hui hai ya nahi."
+          echo "Kripya check karein ki ZIP ke andar project files hain."
           echo "=================================================="
           exit 1
         fi
@@ -46,12 +43,10 @@ jobs:
         echo "PROJECT_DIR=$PROJECT_DIR" >> $GITHUB_ENV
         echo "=== Project found in: $PROJECT_DIR ==="
         
-        cd $PROJECT_DIR
+        cd "$PROJECT_DIR"
         
-        # Windows/AIDE ke CRLF fix karo
+        # Fix line endings and timestamps
         find . -type f -exec sed -i 's/\r$//' {} +
-        
-        # Timestamp fix karo
         find . -exec touch -t 202010100000 {} +
 
     - name: Set up JDK 17
@@ -67,12 +62,13 @@ jobs:
 
     - name: Build APK
       run: |
-        cd ${{ env.PROJECT_DIR }}
+        cd "${{ env.PROJECT_DIR }}"
         gradle assembleDebug --stacktrace
 
     - name: Upload APK
       uses: actions/upload-artifact@v4
       with:
         name: XR-Official-Debug
+        # Path dynamic hai kyunki project kisi bhi folder mein ho sakta hai
         path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/app-debug.apk
         if-no-files-found: error
