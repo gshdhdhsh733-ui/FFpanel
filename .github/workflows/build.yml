@@ -18,6 +18,7 @@ jobs:
         set -e
         mkdir -p temp_build
         
+        # ZIP copy karo
         find . -name "*.zip" -type f | while read -r zip_file; do
           echo "Found ZIP: $zip_file"
           cp "$zip_file" temp_build/
@@ -25,6 +26,7 @@ jobs:
         
         cd temp_build
         
+        # Extract karo
         for zip in *.zip; do
           if [ -f "$zip" ]; then
             echo "Extracting: $zip"
@@ -33,6 +35,7 @@ jobs:
           fi
         done
         
+        # settings.gradle dhoondho
         SETTINGS_FILE=$(find . -name "settings.gradle" | head -n 1)
         
         if [ -z "$SETTINGS_FILE" ]; then
@@ -51,14 +54,10 @@ jobs:
           sed -i '/allprojects {/,/^}/d' build.gradle
         fi
         
-        # ANDROIDX FIX
-        if [ -f "gradle.properties" ]; then
-          echo "android.useAndroidX=true" >> gradle.properties
-          echo "android.enableJetifier=true" >> gradle.properties
-        else
-          echo "android.useAndroidX=true" > gradle.properties
-          echo "android.enableJetifier=true" >> gradle.properties
-        fi
+        # ANDROIDX FIX FILE MEIN BHI DAAL RAHE HAIN
+        echo "android.useAndroidX=true" > gradle.properties
+        echo "android.enableJetifier=true" >> gradle.properties
+        echo "org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8" >> gradle.properties
         
         # Line endings (CRLF) fix karo
         find . -type f -exec sed -i 's/\r$//' {} +
@@ -78,7 +77,8 @@ jobs:
     - name: Build APK
       run: |
         cd "temp_build/${{ env.PROJECT_DIR }}"
-        gradle assembleDebug --stacktrace
+        # Yahan humne direct command mein properties pass kar di hain
+        gradle assembleDebug -Pandroid.useAndroidX=true -Pandroid.enableJetifier=true --no-daemon --stacktrace
 
     - name: Upload APK
       uses: actions/upload-artifact@v4
