@@ -77,12 +77,12 @@ jobs:
     - name: Build APK
       run: |
         cd "temp_build/${{ env.PROJECT_DIR }}"
-        # Yahan humne direct command mein properties pass kar di hain
         gradle assembleDebug -Pandroid.useAndroidX=true -Pandroid.enableJetifier=true --no-daemon --stacktrace
 
     - name: Upload APK
       uses: actions/upload-artifact@v4
       with:
         name: XR-Official-Debug
-        path: temp_build/${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/app-debug.apk
+        # Yahan humne ** laga diya hai taaki ye (.) wale path ka error na de
+        path: "temp_build/**/app-debug.apk"
         if-no-files-found: error
