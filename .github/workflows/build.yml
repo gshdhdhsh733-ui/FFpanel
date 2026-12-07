@@ -1,4 +1,4 @@
-name: Build Ghost Lag Hex APK
+name: Build XR Official APK
 
 on:
   push:
@@ -22,8 +22,9 @@ jobs:
           ZIP_FILE=$(find . -name "*.zip" | head -n 1)
           if [ -z "$ZIP_FILE" ]; then echo "No ZIP found"; exit 1; fi
           mkdir -p extracted
-          unzip -q -DD "$ZIP_FILE" -d extracted
+          unzip -q -d extracted "$ZIP_FILE"
           SETTINGS=$(find extracted -name "settings.gradle" | head -n 1)
+          if [ -z "$SETTINGS" ]; then echo "No settings.gradle in ZIP"; exit 1; fi
           PROJECT_DIR=$(dirname "$SETTINGS")
           echo "PROJECT_DIR=$PROJECT_DIR" >> $GITHUB_ENV
         fi
@@ -34,7 +35,7 @@ jobs:
         rm -rf app/.cxx app/build build .gradle || true
         
         # 2. Timestamps fix karo
-        find . -exec touch -t 202001010000 {} +
+        find . -exec touch -t 202010100000 {} +
         
         # 3. Windows/AIDE ke CRLF fix karo
         find . -type f -exec sed -i 's/\r$//' {} +
@@ -45,7 +46,6 @@ jobs:
         java-version: '17'
         distribution: 'temurin'
 
-    # Forcefully Gradle 8.2 use karo
     - name: Setup Gradle 8.2
       uses: gradle/actions/setup-gradle@v3
       with:
@@ -63,6 +63,6 @@ jobs:
     - name: Upload APK
       uses: actions/upload-artifact@v4
       with:
-        name: Ghost-Lag-Hex-APK
+        name: XR-Official-Debug
         path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/app-debug.apk
         if-no-files-found: error
