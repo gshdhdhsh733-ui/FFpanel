@@ -18,7 +18,6 @@ jobs:
         set -e
         mkdir -p temp_build
         
-        # Saari zip files ko temp_build mein copy karo
         find . -name "*.zip" -type f | while read -r zip_file; do
           echo "Found ZIP: $zip_file"
           cp "$zip_file" temp_build/
@@ -26,7 +25,6 @@ jobs:
         
         cd temp_build
         
-        # Extract karo
         for zip in *.zip; do
           if [ -f "$zip" ]; then
             echo "Extracting: $zip"
@@ -35,7 +33,6 @@ jobs:
           fi
         done
         
-        # settings.gradle dhoondho
         SETTINGS_FILE=$(find . -name "settings.gradle" | head -n 1)
         
         if [ -z "$SETTINGS_FILE" ]; then
@@ -49,9 +46,18 @@ jobs:
         
         cd "$PROJECT_DIR"
         
-        # Conflict fix: Root build.gradle se allprojects hatao
+        # Conflict fix
         if [ -f "build.gradle" ]; then
           sed -i '/allprojects {/,/^}/d' build.gradle
+        fi
+        
+        # ANDROIDX FIX
+        if [ -f "gradle.properties" ]; then
+          echo "android.useAndroidX=true" >> gradle.properties
+          echo "android.enableJetifier=true" >> gradle.properties
+        else
+          echo "android.useAndroidX=true" > gradle.properties
+          echo "android.enableJetifier=true" >> gradle.properties
         fi
         
         # Line endings (CRLF) fix karo
