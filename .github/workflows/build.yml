@@ -13,42 +13,48 @@ jobs:
     - name: Checkout Code
       uses: actions/checkout@v4
 
-    - name: Extract & Find Real Project
+    - name: Prepare & Extract ZIP
       run: |
         set -e
+        mkdir -p temp_build
         
-        echo "=== Finding all ZIP files ==="
-        find . -name "*.zip" -type f -not -path "*/.git/*"
-        
-        # Har zip file ko uske folder mein extract karo
-        find . -name "*.zip" -type f -not -path "*/.git/*" | while read -r zip_file; do
-          echo "Extracting: $zip_file"
-          dir_name=$(dirname "$zip_file")
-          unzip -o "$zip_file" -d "$dir_name"
+        # Saari zip files ko temp_build mein copy karo
+        find . -name "*.zip" -type f | while read -r zip_file; do
+          echo "Found ZIP: $zip_file"
+          cp "$zip_file" temp_build/
         done
         
-        echo "=== Finding settings.gradle (ignoring .git and .github) ==="
-        # Asli settings.gradle dhoondho, .github folder ko chhod kar
-        SETTINGS_FILE=$(find . -name "settings.gradle" -not -path "*/.git/*" -not -path "*/.github/*" | head -n 1)
+        cd temp_build
+        
+        # Extract karo
+        for zip in *.zip; do
+          if [ -f "$zip" ]; then
+            echo "Extracting: $zip"
+            unzip -o "$zip"
+            rm "$zip"
+          fi
+        done
+        
+        # settings.gradle dhoondho
+        SETTINGS_FILE=$(find . -name "settings.gradle" | head -n 1)
         
         if [ -z "$SETTINGS_FILE" ]; then
-          echo "FATAL ERROR: settings.gradle file nahi mili!"
+          echo "ERROR: settings.gradle not found inside the ZIP."
           exit 1
         fi
         
         PROJECT_DIR=$(dirname "$SETTINGS_FILE")
         echo "PROJECT_DIR=$PROJECT_DIR" >> $GITHUB_ENV
-        echo "=== Real Project found in: $PROJECT_DIR ==="
+        echo "Project found in: temp_build/$PROJECT_DIR"
         
         cd "$PROJECT_DIR"
         
-        # Root build.gradle se allprojects block ko hata do taaki conflict na ho
+        # Conflict fix: Root build.gradle se allprojects hatao
         if [ -f "build.gradle" ]; then
-          echo "Removing conflicting allprojects block from root build.gradle..."
-          # Sed command se allprojects wale block ko delete kar rahe hain
           sed -i '/allprojects {/,/^}/d' build.gradle
         fi
         
+        # Line endings (CRLF) fix karo
         find . -type f -exec sed -i 's/\r$//' {} +
         find . -exec touch -t 202010100000 {} +
 
@@ -65,12 +71,12 @@ jobs:
 
     - name: Build APK
       run: |
-        cd "${{ env.PROJECT_DIR }}"
+        cd "temp_build/${{ env.PROJECT_DIR }}"
         gradle assembleDebug --stacktrace
 
     - name: Upload APK
       uses: actions/upload-artifact@v4
       with:
         name: XR-Official-Debug
-        path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/app-debug.apk
+        path: temp_build/${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/app-debug.apk
         if-no-files-found: error
