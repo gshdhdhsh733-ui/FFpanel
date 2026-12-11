@@ -1,37 +1,55 @@
-name: Build XR Official APK
+name: Build CyberProxy APK
+
 on:
   push:
     branches: [ "main", "master" ]
   workflow_dispatch:
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v4
-    - name: Prepare Project
+
+    - name: Prepare Project & Extract ZIP
       run: |
         mkdir -p temp_build
         find . -name "*.zip" -type f | while read -r zip_file; do cp "$zip_file" temp_build/; done
         cd temp_build
         for zip in *.zip; do if [ -f "$zip" ]; then unzip -o "$zip"; rm "$zip"; fi; done
+        
+        # Project folder dhoondho jahan settings.gradle rakha hai
         SETTINGS_FILE=$(find . -name "settings.gradle" | head -n 1)
         PROJECT_DIR=$(dirname "$SETTINGS_FILE")
         echo "PROJECT_DIR=$PROJECT_DIR" >> $GITHUB_ENV
+        
         cd "$PROJECT_DIR"
-        if [ -f "build.gradle" ]; then sed -i '/allprojects {/,/^}/d' build.gradle; fi
-        echo "android.useAndroidX=true" > gradle.properties
-        echo "android.enableJetifier=true" >> gradle.properties
-        keytool -genkeypair -v -keystore release.keystore -alias xr_official -keyalg RSA -keysize 2048 -validity 10000 -storepass android -keypass android -dname "CN=XR Official"
+        
+        # AGAR ic_launcher.png present hai toh usko delete karo (AAPT error fix)
+        rm -rf app/src/main/res/drawable/ic_launcher.png || true
+        rm -rf app/src/main/res/mipmap-*/ic_launcher.png || true
+        
+        # Windows ke CRLF line endings fix karo
         find . -type f -exec sed -i 's/\r$//' {} +
+        
+        # Keystore generate karo project folder ke andar taaki gradle ko mile
+        keytool -genkeypair -v -keystore release.keystore -alias xr_official -keyalg RSA -keysize 2048 -validity 10000 -storepass android -keypass android -dname "CN=XR Official"
+
     - uses: actions/setup-java@v4
-      with: { java-version: '17', distribution: 'temurin' }
+      with: 
+        java-version: '17'
+        distribution: 'temurin'
+
     - uses: gradle/actions/setup-gradle@v3
-      with: { gradle-version: '8.2' }
-    - name: Build APK
+      with: 
+        gradle-version: '8.2'
+
+    - name: Build Release APK
       run: |
         cd "temp_build/${{ env.PROJECT_DIR }}"
-        gradle assembleRelease -Pandroid.useAndroidX=true -Pandroid.enableJetifier=true --no-daemon
+        gradle assembleRelease --no-daemon
+
     - uses: actions/upload-artifact@v4
       with:
-        name: XR-Official-Protected
+        name: CyberProxy-Release-APK
         path: "temp_build/**/app/build/outputs/apk/release/app-release.apk"
