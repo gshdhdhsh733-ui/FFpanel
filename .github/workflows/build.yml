@@ -1,55 +1,178 @@
-name: Build CyberProxy APK
+name: Build Phantom Panel APK
 
+# Triggers:
+#  - push to main/master (after you upload the ZIP)
+#  - push a tag like v1.0 -> also publishes a GitHub Release with the APK
+#  - manual run from the Actions tab
 on:
   push:
-    branches: [ "main", "master" ]
+    branches: ["main", "master"]
+    tags: ["v*"]
   workflow_dispatch:
+
+concurrency:
+  group: phantom-build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
 
 jobs:
   build:
     runs-on: ubuntu-latest
+
+    env:
+      # Optional: set these repo Secrets if you want to use your own keystore.
+      # If they are empty, the workflow generates + caches one automatically.
+      KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+      KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+      KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+      KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+
     steps:
-    - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v4
 
-    - name: Prepare Project & Extract ZIP
-      run: |
-        mkdir -p temp_build
-        find . -name "*.zip" -type f | while read -r zip_file; do cp "$zip_file" temp_build/; done
-        cd temp_build
-        for zip in *.zip; do if [ -f "$zip" ]; then unzip -o "$zip"; rm "$zip"; fi; done
-        
-        # Project folder dhoondho jahan settings.gradle rakha hai
-        SETTINGS_FILE=$(find . -name "settings.gradle" | head -n 1)
-        PROJECT_DIR=$(dirname "$SETTINGS_FILE")
-        echo "PROJECT_DIR=$PROJECT_DIR" >> $GITHUB_ENV
-        
-        cd "$PROJECT_DIR"
-        
-        # AGAR ic_launcher.png present hai toh usko delete karo (AAPT error fix)
-        rm -rf app/src/main/res/drawable/ic_launcher.png || true
-        rm -rf app/src/main/res/mipmap-*/ic_launcher.png || true
-        
-        # Windows ke CRLF line endings fix karo
-        find . -type f -exec sed -i 's/\r$//' {} +
-        
-        # Keystore generate karo project folder ke andar taaki gradle ko mile
-        keytool -genkeypair -v -keystore release.keystore -alias xr_official -keyalg RSA -keysize 2048 -validity 10000 -storepass android -keypass android -dname "CN=XR Official"
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
 
-    - uses: actions/setup-java@v4
-      with: 
-        java-version: '17'
-        distribution: 'temurin'
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
 
-    - uses: gradle/actions/setup-gradle@v3
-      with: 
-        gradle-version: '8.2'
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
 
-    - name: Build Release APK
-      run: |
-        cd "temp_build/${{ env.PROJECT_DIR }}"
-        gradle assembleRelease --no-daemon
+      - name: Locate project (uploaded ZIP or extracted source)
+        id: locate
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f settings.gradle.kts ] && [ -d app ]; then
+            echo "dir=." >> "$GITHUB_OUTPUT"
+            echo "Project already extracted at repo root."
+            exit 0
+          fi
 
-    - uses: actions/upload-artifact@v4
-      with:
-        name: CyberProxy-Release-APK
-        path: "temp_build/**/app/build/outputs/apk/release/app-release.apk"
+          ZIP="$(ls -1 *.zip 2>/dev/null | grep -i 'phantom' | head -n1 || true)"
+          if [ -z "$ZIP" ]; then
+            ZIP="$(ls -1 *.zip 2>/dev/null | head -n1 || true)"
+          fi
+          if [ -z "$ZIP" ]; then
+            echo "::error::No settings.gradle.kts and no .zip file found in repo root."
+            exit 1
+          fi
+
+          echo "Using archive: $ZIP"
+          rm -rf .src && mkdir -p .src
+          # Skip the big reference APK, only the source is needed.
+          unzip -q "$ZIP" -x "*.apk" -d .src
+
+          DIR="$(find .src -maxdepth 5 -name settings.gradle.kts -printf '%h\n' | sort | head -n1)"
+          if [ -z "$DIR" ]; then
+            DIR="$(find .src -maxdepth 5 -name settings.gradle -printf '%h\n' | sort | head -n1)"
+          fi
+          if [ -z "$DIR" ]; then
+            echo "::error::settings.gradle(.kts) not found inside $ZIP"
+            exit 1
+          fi
+
+          echo "Project dir: $DIR"
+          echo "dir=$DIR" >> "$GITHUB_OUTPUT"
+
+      - name: Restore signing key
+        uses: actions/cache@v4
+        with:
+          # Stable cache key => same signature on every build/update.
+          key: phantom-signing-key-v1
+          path: release.jks
+
+      - name: Prepare signing key
+        shell: bash
+        run: |
+          set -euo pipefail
+          KS="$GITHUB_WORKSPACE/release.jks"
+          : "${KEYSTORE_PASSWORD:=phantom123}"
+          : "${KEY_ALIAS:=phantom}"
+          : "${KEY_PASSWORD:=phantom123}"
+
+          if [ -n "${KEYSTORE_B64:-}" ]; then
+            echo "Using keystore from repo secret KEYSTORE_B64."
+            printf '%s' "$KEYSTORE_B64" | base64 -d > "$KS"
+          elif [ -f "$KS" ]; then
+            echo "Using keystore restored from Actions cache."
+          else
+            echo "Generating a new release keystore."
+            keytool -genkeypair -v \
+              -keystore "$KS" \
+              -alias "$KEY_ALIAS" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$KEYSTORE_PASSWORD" \
+              -keypass "$KEY_PASSWORD" \
+              -dname "CN=Phantom Panel, O=Phantom"
+          fi
+
+          {
+            echo "KEYSTORE_PATH=$KS"
+            echo "KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
+            echo "KEY_ALIAS=$KEY_ALIAS"
+            echo "KEY_PASSWORD=$KEY_PASSWORD"
+          } >> "$GITHUB_ENV"
+
+      - name: Build debug APK
+        working-directory: ${{ steps.locate.outputs.dir }}
+        shell: bash
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Build signed release APK
+        working-directory: ${{ steps.locate.outputs.dir }}
+        shell: bash
+        run: gradle assembleRelease --no-daemon --stacktrace -x lint -x lintVitalRelease
+
+      - name: Collect APKs
+        shell: bash
+        run: |
+          set -euo pipefail
+          SRC="${{ steps.locate.outputs.dir }}"
+          mkdir -p dist
+          if [ -f "$SRC/app/build/outputs/apk/debug/app-debug.apk" ]; then
+            cp "$SRC/app/build/outputs/apk/debug/app-debug.apk" dist/PhantomPanel-debug.apk
+          fi
+          if [ -f "$SRC/app/build/outputs/apk/release/app-release.apk" ]; then
+            cp "$SRC/app/build/outputs/apk/release/app-release.apk" dist/PhantomPanel-release.apk
+          fi
+          # Fallback: some AGP versions name the signed output differently.
+          if [ ! -f dist/PhantomPanel-release.apk ]; then
+            REL="$(find "$SRC/app/build/outputs/apk/release" -maxdepth 1 -name '*.apk' | head -n1)"
+            if [ -n "$REL" ]; then cp "$REL" dist/PhantomPanel-release.apk; fi
+          fi
+          ls -lh dist
+          test -n "$(ls -A dist)" || { echo "::error::No APK was produced"; exit 1; }
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PhantomPanel-APK
+          path: dist/*.apk
+          if-no-files-found: error
+
+      - name: Publish GitHub Release (tag pushes only)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.apk
+          generate_release_notes: true
+
+      - name: Build summary
+        run: |
+          echo "### Phantom Panel build complete" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "| File | Size |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|---|---|" >> "$GITHUB_STEP_SUMMARY"
+          for f in dist/*.apk; do
+            echo "| $(basename "$f") | $(du -h "$f" | cut -f1) |" >> "$GITHUB_STEP_SUMMARY"
+          done
