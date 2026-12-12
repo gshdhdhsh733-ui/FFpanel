@@ -1,1 +1,252 @@
+name: Build Phantom Panel APK
 
+# Kisi bhi branch par push karne se chalega + manual run bhi.
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      # Runner par Android SDK pehle se hota hai. android-actions/setup-android
+      # ki zaroorat nahi — sirf licenses accept + platform 34 ensure karte hain.
+      - name: Prepare Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK" ]; then
+            echo "::error::Android SDK not found at $SDK"
+            exit 1
+          fi
+          echo "Android SDK: $SDK"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+
+          SDKM=""
+          if command -v sdkmanager >/dev/null 2>&1; then
+            SDKM="$(command -v sdkmanager)"
+          else
+            SDKM="$(find "$SDK/cmdline-tools" -type f -name sdkmanager 2>/dev/null | sort | tail -n1 || true)"
+          fi
+
+          if [ -n "$SDKM" ] && [ -x "$SDKM" ]; then
+            echo "sdkmanager: $SDKM"
+            yes | "$SDKM" --sdk_root="$SDK" --licenses >/dev/null 2>&1 || true
+            yes | "$SDKM" --sdk_root="$SDK" "platform-tools" "platforms;android-34" "build-tools;34.0.0" >/dev/null 2>&1 || true
+          else
+            echo "::warning::sdkmanager not found, using preinstalled SDK as-is."
+          fi
+
+          if [ ! -d "$SDK/platforms/android-34" ]; then
+            echo "::error::Android platform 34 missing. sdkmanager install failed."
+            ls "$SDK/platforms" 2>/dev/null || true
+            exit 1
+          fi
+
+          echo "Platform: $(ls "$SDK/platforms")"
+          echo "Build-tools: $(ls "$SDK/build-tools" 2>/dev/null | tr '\n' ' ')"
+          java -version
+
+      # Project 3 tarikon se mil sakta hai:
+      #   1. source seedha repo root me
+      #   2. repo root me uploaded .zip (PhantomPanel.zip)
+      #   3. repo me folder (PhantomPanel/)
+      - name: Locate project
+        id: locate
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          find_project() {
+            find "$1" -maxdepth 6 \( -name settings.gradle.kts -o -name settings.gradle \) \
+              -not -path '*/.git/*' -not -path '*/build/*' -printf '%h\n' 2>/dev/null \
+              | sort | head -n1
+          }
+
+          DIR=""
+
+          # 1) Source already at repo root
+          if [ -f settings.gradle.kts ] && [ -d app ]; then
+            DIR="."
+            echo "Source found at repo root."
+          fi
+
+          # 2) Extracted source somewhere in the repo
+          if [ -z "$DIR" ]; then
+            DIR="$(find_project .)"
+            [ -n "$DIR" ] && echo "Source found at $DIR"
+          fi
+
+          # 3) Uploaded ZIP at repo root — extract and search inside
+          if [ -z "$DIR" ]; then
+            shopt -s nullglob
+            ZIPS=( *.zip )
+            shopt -u nullglob
+            # Prefer zips whose name contains "phantom"
+            ORDERED=()
+            for z in "${ZIPS[@]}"; do case "${z,,}" in *phantom*) ORDERED+=("$z");; esac; done
+            for z in "${ZIPS[@]}"; do case "${z,,}" in *phantom*) : ;; *) ORDERED+=("$z");; esac; done
+
+            for z in "${ORDERED[@]}"; do
+              [ -f "$z" ] || continue
+              echo "Trying archive: $z"
+              rm -rf .src && mkdir -p .src
+              if ! unzip -q "$z" -d .src; then
+                echo "::warning::Could not fully extract $z"
+              fi
+              DIR="$(find_project .src)"
+              if [ -n "$DIR" ]; then
+                echo "Project found inside $z at $DIR"
+                break
+              fi
+            done
+          fi
+
+          if [ -z "$DIR" ]; then
+            echo "::error::settings.gradle.kts nahi mila. PhantomPanel.zip repo root me upload karo."
+            echo "Repository files:"
+            find . -maxdepth 3 -not -path './.git/*' | sort | head -50
+            exit 1
+          fi
+
+          if [ ! -d "$DIR/app" ]; then
+            echo "::error::$DIR ke andar app/ module nahi mila."
+            exit 1
+          fi
+
+          echo "Project dir: $DIR"
+          echo "dir=$DIR" >> "$GITHUB_OUTPUT"
+
+      - name: Write local.properties (SDK path)
+        shell: bash
+        run: |
+          set -euo pipefail
+          DIR="${{ steps.locate.outputs.dir }}"
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          printf 'sdk.dir=%s\n' "$SDK" > "$DIR/local.properties"
+          cat "$DIR/local.properties"
+
+      - name: Restore signing key
+        uses: actions/cache@v4
+        with:
+          # Stable key => har build me same signature (update bina uninstall ke).
+          key: phantom-signing-key-v2
+          path: release.jks
+
+      - name: Prepare signing key
+        shell: bash
+        run: |
+          set -euo pipefail
+          KS="$GITHUB_WORKSPACE/release.jks"
+          : "${KEYSTORE_PASSWORD:=phantom123}"
+          : "${KEY_ALIAS:=phantom}"
+          : "${KEY_PASSWORD:=phantom123}"
+
+          if [ -f "$KS" ]; then
+            echo "Using keystore restored from cache."
+          else
+            echo "Generating a new release keystore."
+            keytool -genkeypair -v \
+              -keystore "$KS" \
+              -storetype JKS \
+              -alias "$KEY_ALIAS" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$KEYSTORE_PASSWORD" \
+              -keypass "$KEY_PASSWORD" \
+              -dname "CN=Phantom Panel, O=Phantom"
+          fi
+
+          {
+            echo "KEYSTORE_PATH=$KS"
+            echo "KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
+            echo "KEY_ALIAS=$KEY_ALIAS"
+            echo "KEY_PASSWORD=$KEY_PASSWORD"
+          } >> "$GITHUB_ENV"
+
+      - name: Build debug APK
+        working-directory: ${{ steps.locate.outputs.dir }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -x ./gradlew ]; then GRADLE="./gradlew"; else GRADLE="gradle"; fi
+          $GRADLE --version
+          $GRADLE assembleDebug --no-daemon --stacktrace
+
+      - name: Build signed release APK (optional)
+        working-directory: ${{ steps.locate.outputs.dir }}
+        shell: bash
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          if [ -x ./gradlew ]; then GRADLE="./gradlew"; else GRADLE="gradle"; fi
+          $GRADLE assembleRelease --no-daemon --stacktrace -x lint -x lintVitalRelease
+
+      - name: Collect APKs
+        shell: bash
+        run: |
+          set -euo pipefail
+          SRC="${{ steps.locate.outputs.dir }}"
+          mkdir -p dist
+
+          find "$SRC/app/build/outputs/apk" -name '*.apk' 2>/dev/null || true
+
+          DBG="$SRC/app/build/outputs/apk/debug/app-debug.apk"
+          if [ -f "$DBG" ]; then
+            cp "$DBG" dist/PhantomPanel-debug.apk
+          else
+            FOUND="$(find "$SRC/app/build/outputs/apk/debug" -maxdepth 1 -name '*.apk' 2>/dev/null | head -n1 || true)"
+            [ -n "$FOUND" ] && cp "$FOUND" dist/PhantomPanel-debug.apk
+          fi
+
+          REL="$SRC/app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$REL" ]; then
+            REL="$(find "$SRC/app/build/outputs/apk/release" -maxdepth 1 -name '*.apk' 2>/dev/null | head -n1 || true)"
+          fi
+          if [ -n "$REL" ] && [ -f "$REL" ]; then
+            cp "$REL" dist/PhantomPanel-release.apk
+          fi
+
+          ls -lh dist
+          test -n "$(ls -A dist)" || { echo "::error::Koi APK nahi bana."; exit 1; }
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PhantomPanel-APK
+          path: dist/*.apk
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Build summary
+        if: always()
+        run: |
+          {
+            echo "### Phantom Panel build"
+            echo ""
+            echo "| File | Size |"
+            echo "|---|---|"
+            for f in dist/*.apk; do
+              [ -f "$f" ] && echo "| $(basename "$f") | $(du -h "$f" | cut -f1) |"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
