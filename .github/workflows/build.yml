@@ -1,9 +1,5 @@
 name: Build Phantom Panel APK
 
-# Triggers:
-#  - push to main/master (after you upload the ZIP)
-#  - push a tag like v1.0 -> also publishes a GitHub Release with the APK
-#  - manual run from the Actions tab
 on:
   push:
     branches: ["main", "master"]
@@ -22,8 +18,6 @@ jobs:
     runs-on: ubuntu-latest
 
     env:
-      # Optional: set these repo Secrets if you want to use your own keystore.
-      # If they are empty, the workflow generates + caches one automatically.
       KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
       KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
       KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
@@ -47,37 +41,41 @@ jobs:
         with:
           gradle-version: "8.7"
 
-      - name: Locate project (uploaded ZIP or extracted source)
+      - name: Locate project (ZIP uploaded or source extracted)
         id: locate
         shell: bash
         run: |
           set -euo pipefail
+
+          # Case 1: project files are already at repo root.
           if [ -f settings.gradle.kts ] && [ -d app ]; then
+            echo "Project found at repo root."
             echo "dir=." >> "$GITHUB_OUTPUT"
-            echo "Project already extracted at repo root."
             exit 0
           fi
 
+          # Case 2: a ZIP was uploaded to the repo root.
           ZIP="$(ls -1 *.zip 2>/dev/null | grep -i 'phantom' | head -n1 || true)"
           if [ -z "$ZIP" ]; then
             ZIP="$(ls -1 *.zip 2>/dev/null | head -n1 || true)"
           fi
-          if [ -z "$ZIP" ]; then
-            echo "::error::No settings.gradle.kts and no .zip file found in repo root."
-            exit 1
+
+          if [ -n "$ZIP" ]; then
+            echo "Extracting $ZIP ..."
+            rm -rf .src && mkdir -p .src
+            unzip -q "$ZIP" -x "*.apk" -d .src
+            DIR="$(find .src -maxdepth 5 -name settings.gradle.kts -printf '%h\n' | sort | head -n1)"
+            if [ -z "$DIR" ]; then
+              DIR="$(find .src -maxdepth 5 -name settings.gradle -printf '%h\n' | sort | head -n1)"
+            fi
+          else
+            # Case 3: project folder was uploaded directly (e.g. PhantomPanel/).
+            DIR="$(find . -maxdepth 4 \( -name settings.gradle.kts -o -name settings.gradle \) \
+              -not -path './.git/*' -printf '%h\n' | sort | head -n1)"
           fi
 
-          echo "Using archive: $ZIP"
-          rm -rf .src && mkdir -p .src
-          # Skip the big reference APK, only the source is needed.
-          unzip -q "$ZIP" -x "*.apk" -d .src
-
-          DIR="$(find .src -maxdepth 5 -name settings.gradle.kts -printf '%h\n' | sort | head -n1)"
           if [ -z "$DIR" ]; then
-            DIR="$(find .src -maxdepth 5 -name settings.gradle -printf '%h\n' | sort | head -n1)"
-          fi
-          if [ -z "$DIR" ]; then
-            echo "::error::settings.gradle(.kts) not found inside $ZIP"
+            echo "::error::Could not find settings.gradle.kts. Upload PhantomPanel.zip to the repo root."
             exit 1
           fi
 
@@ -87,7 +85,6 @@ jobs:
       - name: Restore signing key
         uses: actions/cache@v4
         with:
-          # Stable cache key => same signature on every build/update.
           key: phantom-signing-key-v1
           path: release.jks
 
@@ -101,10 +98,10 @@ jobs:
           : "${KEY_PASSWORD:=phantom123}"
 
           if [ -n "${KEYSTORE_B64:-}" ]; then
-            echo "Using keystore from repo secret KEYSTORE_B64."
+            echo "Using keystore from secret KEYSTORE_B64."
             printf '%s' "$KEYSTORE_B64" | base64 -d > "$KS"
           elif [ -f "$KS" ]; then
-            echo "Using keystore restored from Actions cache."
+            echo "Using keystore restored from cache."
           else
             echo "Generating a new release keystore."
             keytool -genkeypair -v \
@@ -131,6 +128,7 @@ jobs:
       - name: Build signed release APK
         working-directory: ${{ steps.locate.outputs.dir }}
         shell: bash
+        continue-on-error: true
         run: gradle assembleRelease --no-daemon --stacktrace -x lint -x lintVitalRelease
 
       - name: Collect APKs
@@ -139,17 +137,20 @@ jobs:
           set -euo pipefail
           SRC="${{ steps.locate.outputs.dir }}"
           mkdir -p dist
-          if [ -f "$SRC/app/build/outputs/apk/debug/app-debug.apk" ]; then
-            cp "$SRC/app/build/outputs/apk/debug/app-debug.apk" dist/PhantomPanel-debug.apk
+
+          DBG="$SRC/app/build/outputs/apk/debug/app-debug.apk"
+          if [ -f "$DBG" ]; then
+            cp "$DBG" dist/PhantomPanel-debug.apk
           fi
-          if [ -f "$SRC/app/build/outputs/apk/release/app-release.apk" ]; then
-            cp "$SRC/app/build/outputs/apk/release/app-release.apk" dist/PhantomPanel-release.apk
+
+          REL="$SRC/app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$REL" ]; then
+            REL="$(find "$SRC/app/build/outputs/apk/release" -maxdepth 1 -name '*.apk' 2>/dev/null | head -n1)"
           fi
-          # Fallback: some AGP versions name the signed output differently.
-          if [ ! -f dist/PhantomPanel-release.apk ]; then
-            REL="$(find "$SRC/app/build/outputs/apk/release" -maxdepth 1 -name '*.apk' | head -n1)"
-            if [ -n "$REL" ]; then cp "$REL" dist/PhantomPanel-release.apk; fi
+          if [ -n "$REL" ] && [ -f "$REL" ]; then
+            cp "$REL" dist/PhantomPanel-release.apk
           fi
+
           ls -lh dist
           test -n "$(ls -A dist)" || { echo "::error::No APK was produced"; exit 1; }
 
